@@ -28,6 +28,9 @@ rm -f "$OUT/$NAME.zip"
   COPYFILE_DISABLE=1 zip -qr "$OUT/$NAME.zip" "$NAME" \
     -x '*.DS_Store' '__MACOSX/*' '*/__pycache__/*' '*.pyc'
 )
-shasum -a 256 "$OUT/$NAME.zip" > "$OUT/$NAME.zip.sha256"
+(
+  cd "$OUT"
+  shasum -a 256 "$NAME.zip" > "$NAME.zip.sha256"
+)
 
 echo "Built $OUT/$NAME.zip"
