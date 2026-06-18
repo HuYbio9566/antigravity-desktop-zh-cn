@@ -23,6 +23,7 @@ TRANSLATIONS_PATH = ROOT / "resources/zh-CN.json"
 ASAR_REL = Path("Contents/Resources/app.asar")
 BACKUP_GLOB = "Antigravity.backup-before-zh-CN-*.app"
 MARKER = "__antigravityZhCnPatch"
+PATCH_VERSION = "0.1.1"
 ASAR_BLOCK_SIZE = 4 * 1024 * 1024
 
 
@@ -168,10 +169,36 @@ def read_asar_file(app: Path, file_path: str) -> str:
 def build_dom_patch(translations: dict[str, str]) -> str:
     mapping = json.dumps(translations, ensure_ascii=False, separators=(",", ":"))
     return f"""
-;/*{MARKER}*/
+;/*{MARKER}:{PATCH_VERSION}*/
 (() => {{
   const MAP = {mapping};
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "CODE", "PRE"]);
+  const shouldMask = location.protocol === "https:";
+  let maskKey = null;
+  let revealed = false;
+  if (shouldMask) {{
+    try {{
+      maskKey = electron_1.webFrame.insertCSS(
+        "html{{visibility:hidden!important;background:#0e1318!important}}"
+        + "html::before{{content:'正在加载 Antigravity';visibility:visible!important;"
+        + "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;"
+        + "font:13px system-ui,-apple-system,sans-serif;color:#888;background:#fafafa;"
+        + "z-index:2147483647}}"
+        + "@media(prefers-color-scheme:dark){{html::before{{color:#aaa;background:#131313}}}}"
+      );
+    }} catch (_) {{}}
+  }}
+  function reveal() {{
+    if (revealed) return;
+    revealed = true;
+    document.documentElement?.setAttribute("data-antigravity-zh-ready", "true");
+    if (maskKey) {{
+      Promise.resolve(maskKey)
+        .then(key => electron_1.webFrame.removeInsertedCSS(key))
+        .catch(() => {{}});
+    }}
+  }}
+  setTimeout(reveal, 12000);
   const normalize = value => String(value || "").replace(/\\s+/g, " ").trim();
   const dynamic = [
     [/^Select model, current: (.+)$/, "选择模型，当前：$1"],
@@ -196,36 +223,56 @@ def build_dom_patch(translations: dict[str, str]) -> str:
   }}
   function replaceText(node) {{
     const parent = node.parentElement;
-    if (!parent || SKIP.has(parent.tagName) || parent.closest("code,pre,[contenteditable=true]")) return;
+    if (!parent || SKIP.has(parent.tagName) || parent.closest("code,pre,[contenteditable=true]")) return false;
     const translated = translate(node.nodeValue);
-    if (!translated) return;
+    if (!translated) return false;
     const original = node.nodeValue;
     const leading = original.match(/^\\s*/)?.[0] || "";
     const trailing = original.match(/\\s*$/)?.[0] || "";
     node.nodeValue = leading + translated + trailing;
+    return true;
   }}
   function translateElement(element) {{
-    if (!(element instanceof Element)) return;
+    if (!(element instanceof Element)) return 0;
+    let changes = 0;
     for (const attr of ["aria-label", "title", "placeholder", "alt"]) {{
       const value = element.getAttribute(attr);
       const translated = translate(value);
-      if (translated) element.setAttribute(attr, translated);
+      if (translated) {{
+        element.setAttribute(attr, translated);
+        changes++;
+      }}
     }}
     if (element.matches("input[type=button],input[type=submit]")) {{
       const translated = translate(element.value);
-      if (translated) element.value = translated;
+      if (translated) {{
+        element.value = translated;
+        changes++;
+      }}
+    }}
+    return changes;
+  }}
+  function revealWhenTranslated(changes) {{
+    const hasChinese = /[\\u3400-\\u9fff]/.test(document.body?.innerText || "");
+    if (changes > 0 || hasChinese) {{
+      requestAnimationFrame(() => requestAnimationFrame(reveal));
     }}
   }}
   function scan(root = document) {{
+    let changes = 0;
     try {{
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let node;
-      while ((node = walker.nextNode())) replaceText(node);
-      if (root instanceof Element) translateElement(root);
+      while ((node = walker.nextNode())) {{
+        if (replaceText(node)) changes++;
+      }}
+      if (root instanceof Element) changes += translateElement(root);
       root.querySelectorAll?.("[aria-label],[title],[placeholder],[alt],input[type=button],input[type=submit]")
-        .forEach(translateElement);
+        .forEach(element => {{ changes += translateElement(element); }});
       document.documentElement.lang = "zh-CN";
     }} catch (_) {{}}
+    revealWhenTranslated(changes);
+    return changes;
   }}
   function start() {{
     scan(document);
@@ -233,14 +280,16 @@ def build_dom_patch(translations: dict[str, str]) -> str:
     new MutationObserver(records => {{
       clearTimeout(timer);
       timer = setTimeout(() => {{
+        let changes = 0;
         for (const record of records) {{
-          if (record.type === "characterData") replaceText(record.target);
+          if (record.type === "characterData" && replaceText(record.target)) changes++;
           for (const node of record.addedNodes) {{
-            if (node.nodeType === Node.TEXT_NODE) replaceText(node);
-            else if (node.nodeType === Node.ELEMENT_NODE) scan(node);
+            if (node.nodeType === Node.TEXT_NODE && replaceText(node)) changes++;
+            else if (node.nodeType === Node.ELEMENT_NODE) changes += scan(node);
           }}
-          if (record.target instanceof Element) translateElement(record.target);
+          if (record.target instanceof Element) changes += translateElement(record.target);
         }}
+        revealWhenTranslated(changes);
       }}, 20);
     }}).observe(document.documentElement, {{
       subtree: true,
@@ -420,6 +469,15 @@ def backups(app: Path) -> list[Path]:
     return sorted(p for p in app.parent.glob(BACKUP_GLOB) if p.is_dir())
 
 
+def app_has_patch(app: Path) -> bool:
+    if not app.exists():
+        return False
+    try:
+        return MARKER in read_asar_file(app, "dist/preload.js")
+    except Exception:
+        return False
+
+
 def install(app: Path, user_home: Path, dry_run: bool, launch: bool) -> None:
     del user_home
     if not app.exists():
@@ -435,10 +493,20 @@ def install(app: Path, user_home: Path, dry_run: bool, launch: bool) -> None:
     log(f"检测到 Antigravity {version}")
 
     existing = backups(app)
-    if existing:
+    if existing and app_has_patch(app):
+        if dry_run:
+            log(f"[预检] 检测到旧补丁，将先从备份恢复原版：{existing[0]}")
+            source_app = existing[0]
+        else:
+            log("检测到旧版中文补丁，正在自动恢复原版后升级…")
+            restore(app, dry_run=False, launch=False)
+            source_app = app
+    elif existing:
         raise SystemExit(
-            f"检测到已有备份：{existing[0]}。请先运行恢复，再安装新版补丁。"
+            f"检测到备份但当前应用不是本项目补丁：{existing[0]}。为避免覆盖未知状态，已停止安装。"
         )
+    else:
+        source_app = app
 
     translations = json.loads(TRANSLATIONS_PATH.read_text(encoding="utf-8"))
     if not dry_run:
@@ -446,7 +514,7 @@ def install(app: Path, user_home: Path, dry_run: bool, launch: bool) -> None:
     tmp_root = Path(tempfile.mkdtemp(prefix="antigravity-zh-CN."))
     patched = tmp_root / "Antigravity.app"
     log("正在复制应用到临时工作区…")
-    run(["ditto", str(app), str(patched)])
+    run(["ditto", str(source_app), str(patched)])
     patch_app(patched, translations)
     sign_app(patched)
     verify(patched)
