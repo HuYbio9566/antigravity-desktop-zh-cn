@@ -1,0 +1,30 @@
+name: 翻译遗漏或建议
+description: 报告仍显示英文、翻译不准确或术语不一致
+title: "[Translation] "
+labels: ["translation"]
+body:
+  - type: input
+    id: source
+    attributes:
+      label: 英文原文
+    validations:
+      required: true
+  - type: input
+    id: suggestion
+    attributes:
+      label: 建议译文
+    validations:
+      required: true
+  - type: input
+    id: location
+    attributes:
+      label: 出现位置
+      placeholder: 例如 设置 → 权限
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充说明或脱敏截图
+      description: 请确认截图不含邮箱、账号、项目名、文件路径等个人信息。
+

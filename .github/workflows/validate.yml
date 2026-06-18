@@ -1,0 +1,29 @@
+name: Validate
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Python
+        run: python3 -m py_compile scripts/patch_antigravity_zh_cn.py
+      - name: Validate translations
+        run: python3 -m json.tool resources/zh-CN.json >/dev/null
+      - name: Validate installer
+        run: bash -n install-mac.command
+      - name: Check release package inputs
+        run: |
+          test -f README.md
+          test -f LICENSE
+          test -f resources/zh-CN.json
+          test -x install-mac.command
+
